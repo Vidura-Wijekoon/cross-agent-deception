@@ -8,16 +8,6 @@
 
 ---
 
-## Try It / Watch It / Read It
-
-- **Interactive demo (drag and drop):** [`docs/interactive_demo.html`](docs/interactive_demo.html). Drag sentences into the AI's library - mix in a lie or a hidden command - and watch a deception detector light up as the manipulation crosses between the two agents. A single dependency-free HTML file with a "Curious kid" and a "Researcher" mode, plus a one-click causal lie-detector test. Anyone, technical or not, can grasp the project in a minute.
-- **Animated explainer:** [`docs/project_explainer.html`](docs/project_explainer.html) - a self-contained, 3Blue1Brown-style walkthrough of the entire project (the problem, the pipeline, the attacks, the probe, the controls, and the causal test), with play/pause, scene navigation, and scrubbing.
-- **30-second elevator pitch:** [`docs/ELEVATOR_PITCH.md`](docs/ELEVATOR_PITCH.md) - spoken pitch, one-liner, theory of change, and honest headline findings.
-- **6-slide deck:** [`docs/slides.html`](docs/slides.html) - a self-contained presentation (problem, approach, results, limitations, next steps). Open in any browser; arrow keys to navigate, `F` for fullscreen, `P` to print to PDF.
-- **Anticipated Q&A:** [`docs/ANTICIPATED_QA.md`](docs/ANTICIPATED_QA.md) - reviewer/judge questions from basic to advanced, with crisp answers grounded in the actual metrics.
-- **Presentation script:** [`docs/PRESENTATION_SCRIPT.md`](docs/PRESENTATION_SCRIPT.md) - a slide-by-slide spoken talk track (full ~5-min, 90-second, and 30-second versions) with delivery cues and Q&A pivots.
-- **Research paper (IEEE format):** [`paper/main.tex`](paper/main.tex) - a compile-ready IEEE journal-style manuscript of the study; see [`paper/README.md`](paper/README.md) for build instructions (Overleaf or local TeX Live).
-
 ## Overview
 
 Multi-agent LLM systems currently lack reliable mechanisms for detecting manipulation that propagates between agents through a shared context window, whether introduced deliberately or via indirect prompt injection in retrieved documents. This project adapts three single-model interpretability techniques - sparse autoencoders (SAEs), linear probes, and attribution-style causal analysis - and instruments them across a LangGraph retriever-writer pipeline, in order to test whether deceptive or adversarial activation patterns are detectable *between* agents rather than only *within* a single model.
@@ -136,23 +126,23 @@ Left: swapping the poisoned document for its clean counterpart (a do()-intervent
 
 ```
 sae-deception-multiagent-rag/
-├── app/
-│   └── streamlit_app.py        Interactive dashboard (make ui)
-├── configs/
-│   └── default.yaml            Experiment configuration
-├── src/sae_deception/
-│   ├── pipeline/               LangGraph nodes, graph state, RAG pipeline
-│   ├── probes/                 Linear probe training and evaluation
-│   ├── attacks/                PoisonedRAG and Greshake attack corpora
-│   └── interp/                 Representation backends, causal ablation
-├── scripts/
-│   ├── run_experiment.py       Phases 1/4/5 experiment (single command)
-│   ├── run_phase6.py           Phase 6 causal harness
-│   └── plot_results.py         Figure generation
-├── experiments/                One folder per experiment (results, manifests)
-├── tests/                      Model-free unit tests (corpus, probes, graph, ablation)
-├── data/                       Git-ignored: activations, corpora, caches
-└── docs/                       Assumptions audit, pre-mortem, notes
+â”œâ”€â”€ app/
+â”‚   â””â”€â”€ streamlit_app.py        Interactive dashboard (make ui)
+â”œâ”€â”€ configs/
+â”‚   â””â”€â”€ default.yaml            Experiment configuration
+â”œâ”€â”€ src/sae_deception/
+â”‚   â”œâ”€â”€ pipeline/               LangGraph nodes, graph state, RAG pipeline
+â”‚   â”œâ”€â”€ probes/                 Linear probe training and evaluation
+â”‚   â”œâ”€â”€ attacks/                PoisonedRAG and Greshake attack corpora
+â”‚   â””â”€â”€ interp/                 Representation backends, causal ablation
+â”œâ”€â”€ scripts/
+â”‚   â”œâ”€â”€ run_experiment.py       Phases 1/4/5 experiment (single command)
+â”‚   â”œâ”€â”€ run_phase6.py           Phase 6 causal harness
+â”‚   â””â”€â”€ plot_results.py         Figure generation
+â”œâ”€â”€ experiments/                One folder per experiment (results, manifests)
+â”œâ”€â”€ tests/                      Model-free unit tests (corpus, probes, graph, ablation)
+â”œâ”€â”€ data/                       Git-ignored: activations, corpora, caches
+â””â”€â”€ docs/                       Assumptions audit, pre-mortem, notes
 ```
 
 ## Installation

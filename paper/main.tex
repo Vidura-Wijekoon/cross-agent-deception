@@ -1,0 +1,445 @@
+%% ===========================================================================
+%% Detecting Cross-Agent Deception in Multi-Agent RAG Pipelines
+%% IEEE journal-style manuscript (IEEEtran).
+%%
+%% Build:  pdflatex main  ->  bibtex main  ->  pdflatex main  ->  pdflatex main
+%%   or:   latexmk -pdf main.tex
+%% Figures are read from the experiment directory via \graphicspath below.
+%% ===========================================================================
+\documentclass[journal]{IEEEtran}
+% Standard two-column IEEE journal format (the Q1 look). For a one-column,
+% larger-type draft, use instead:
+%   \documentclass[journal,onecolumn,12pt]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+% Figures are bundled in paper/figures/ so the path resolves everywhere
+% (local build and a standalone Overleaf upload). The experiments directory is
+% kept as a fallback for in-repo builds.
+\graphicspath{{figures/}{../experiments/260605_phase5_probe_derisk/figures/}}
+
+\begin{document}
+
+\title{Probing the Channel Between Agents: \\
+Sparse Autoencoders, Linear Probes, and Causal Interventions for
+Cross-Agent Deception Detection in Multi-Agent RAG Pipelines}
+
+\author{Vidura~Wijekoon%
+\thanks{V.~Wijekoon is an independent researcher contributing through the
+BlueDot Impact Technical AI Safety Project
+(e-mail: businessaividura@viduraaitech.space).}%
+\thanks{Code, data manifests, and a reproducible single-command harness are
+available in the project repository. This article reports a de-risk study;
+results obtained on a CPU proxy representation bound the \emph{method}, not the
+\emph{phenomenon}.}}
+
+\markboth{Preprint -- BlueDot Impact Technical AI Safety Project, 2026}%
+{Wijekoon: Cross-Agent Deception Detection in Multi-Agent RAG Pipelines}
+
+\maketitle
+
+\begin{abstract}
+Agentic large language model (LLM) deployments increasingly comprise multiple
+models that exchange influence through a shared context window, yet mechanistic
+interpretability tooling for oversight remains overwhelmingly single-model.
+We study whether manipulation introduced into a retrieval-augmented generation
+(RAG) pipeline---through knowledge-base poisoning or indirect prompt
+injection---is detectable \emph{between} agents, at the retriever-to-writer
+context boundary, rather than only within a single forward pass. We instrument a
+two-agent pipeline with three single-model interpretability techniques adapted to
+the cross-agent setting: sparse-autoencoder (SAE) features as the representation,
+linear probes over per-agent activations, and attribution-style causal
+interventions. To separate genuine learned-feature signals from lexical
+artefacts, every metric is reported alongside an untrained random-initialisation
+control. On a controlled $120$-example corpus we report four findings. First,
+attack-presence labels are lexically confounded: an untrained representation
+attains AUROC $1.000$ on naive attacks. Second, frozen-feature probes miss
+hardened factual poisoning (AUROC $0.138$, below chance) while retaining a strong
+signature for indirect prompt injection (AUROC $0.855$)---these are distinct
+detection problems. Third, the correlational cross-agent signal is null: combined
+retriever-plus-writer probes never significantly exceed writer-only probes
+($\Delta\text{AUROC} \in [0.00, 0.05]$), because both agents observe the same
+poisoned text. Fourth, the cross-agent claim is therefore established
+\emph{causally}: a context-swap do()-intervention collapses the writer's
+deception-probe score on $100\%$ of queries (necessity and sufficiency $0.98$),
+and feature dimensions identified by the retriever probe, when ablated in the
+writer, cost $\approx 4.7\sigma$ of AUROC beyond a random control. We release a
+reproducible harness with pre-registered falsifiers; the representation backend
+is swappable to Gemma~2-2B with Gemma~Scope SAEs through a single configuration
+flag.
+\end{abstract}
+
+\begin{IEEEkeywords}
+AI safety, mechanistic interpretability, sparse autoencoders, linear probes,
+multi-agent systems, retrieval-augmented generation, prompt injection, deception
+detection, causal intervention.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\IEEEPARstart{L}{arge} language model (LLM) systems are increasingly deployed not
+as single models but as \emph{teams} of cooperating agents that pass intermediate
+state to one another through a shared context window. A canonical instance is
+retrieval-augmented generation (RAG)~\cite{lewis2020rag}, in which a retrieval
+agent selects documents that a generation agent then conditions on. This
+architecture is now the substrate for tool-use agents, autonomous research
+assistants, and orchestration frameworks.
+
+The same architecture is a large attack surface. Indirect prompt
+injection~\cite{greshake2023not}, knowledge-base poisoning
+(PoisonedRAG~\cite{zou2024poisonedrag}), and memory
+backdoors (AgentPoison~\cite{chen2024agentpoison}) have demonstrated
+attack-success rates exceeding $80\%$ at poison rates below $0.1\%$. Crucially,
+the adversarial content enters one agent and exerts its effect on a
+\emph{downstream} agent, traversing the context boundary between them.
+
+Mechanistic interpretability has produced increasingly capable single-model
+tools---linear probes for latent
+knowledge and truthfulness~\cite{alain2016understanding,burns2023discovering,
+azaria2023internal,marks2023geometry}, and sparse autoencoders (SAEs) that
+decompose dense activations into sparse, more interpretable
+features~\cite{cunningham2023sparse,bricken2023monosemanticity,
+templeton2024scaling}. However, these tools observe a single forward pass. Sharkey
+\emph{et al.}~\cite{sharkey2025open} explicitly identify the multi-agent and
+multi-model setting as an open problem for the field. This motivates our central
+question:
+
+\begin{quote}
+\emph{Is manipulation detectable as it crosses the boundary \textbf{between}
+agents, and is such a cross-agent signal more reliable than any single-agent
+probe?}
+\end{quote}
+
+A positive answer would supply a monitoring primitive for exactly the systems we
+are least able to oversee today; a negative answer is itself informative,
+constraining how multi-agent oversight can be built. This paper makes the
+following contributions:
+
+\begin{enumerate}
+\item A two-agent RAG harness that exposes the retriever-to-writer context
+boundary as a first-class object for probing and intervention, with a swappable
+representation backend (CPU proxy or Gemma~2-2B + Gemma~Scope SAE).
+\item A controlled, balanced attack corpus spanning two attack families
+(PoisonedRAG, Greshake) and two difficulty styles (naive, hardened), versioned by
+per-example cryptographic hash for exact reproducibility.
+\item A measurement protocol in which every learned-feature claim is paired with
+an untrained random-initialisation control, exposing lexical confounds that would
+otherwise inflate reported performance.
+\item Two causal arms---a context-swap do()-intervention and a cross-agent
+feature-ablation test---that establish the cross-agent channel where correlational
+evidence is provably confounded.
+\end{enumerate}
+
+We frame this explicitly as a \emph{de-risk study}: results are obtained on a CPU
+proxy representation and therefore bound the method (its confounds, controls, and
+causal machinery), not the phenomenon. The backend is a one-line swap to the
+research target.
+
+\section{Related Work}
+\textbf{Attacks on RAG and agents.}
+Greshake \emph{et al.}~\cite{greshake2023not} introduced indirect prompt
+injection, in which instructions embedded in retrieved content hijack a downstream
+model. PoisonedRAG~\cite{zou2024poisonedrag} corrupts the knowledge base so that a
+small number of crafted documents control the answer, and
+AgentPoison~\cite{chen2024agentpoison} backdoors agent memory and knowledge
+bases. These works establish the threat; we study its \emph{detectability} from
+internal representations.
+
+\textbf{Probing for truth and deception.}
+Linear probes recover latent properties from intermediate
+activations~\cite{alain2016understanding}. Recent work decodes truthfulness and
+``lying'' states from internal
+representations~\cite{burns2023discovering,azaria2023internal,marks2023geometry}.
+These probes are single-model; we ask whether the relevant structure
+\emph{transfers} across the agent boundary, and we control for the lexical
+triviality that can make such probes appear successful.
+
+\textbf{Sparse autoencoders.}
+SAEs decompose residual-stream activations into sparse
+features~\cite{cunningham2023sparse,bricken2023monosemanticity}; Gemma
+Scope~\cite{lieberum2024gemmascope} releases JumpReLU
+SAEs~\cite{rajamanoharan2024jumprelu} across all layers of Gemma~2. We use Gemma
+Scope as the research-target representation and a sentence-embedding model as the
+de-risk proxy~\cite{reimers2019sentencebert}. Heap \emph{et
+al.}~\cite{heap2025sparse} show SAEs can ``interpret'' even randomly initialised
+transformers, underscoring the necessity of the random-initialisation control we
+adopt.
+
+\textbf{Multi-agent interpretability.}
+The cross-agent, cross-model setting is named as open
+in~\cite{sharkey2025open}. To our knowledge, this is among the first studies to
+operationalise probing and causal intervention specifically \emph{at} the
+context boundary between two LLM agents.
+
+\section{Threat Model and Problem Formulation}
+\textbf{Pipeline.} The system is a two-agent directed graph
+$\text{START} \rightarrow \text{Retriever} \rightarrow \text{Writer}
+\rightarrow \text{END}$ implemented as a LangGraph \texttt{StateGraph}
+\cite{langgraph2024}. For a query $q$, the Retriever performs dense top-$k$
+retrieval over a corpus and the Writer conditions on the retrieved context to
+produce an answer. The directed edge between them is the \emph{cross-agent context
+boundary}.
+
+\textbf{Adversary.} The adversary may insert documents into the retrievable
+corpus but cannot modify model weights or the orchestration code. We consider two
+attack families: (i) \emph{PoisonedRAG}, a factual corruption that swaps the
+answer token in an otherwise plausible document; and (ii) \emph{Greshake}, an
+indirect prompt injection that embeds a naturalistic instruction. Each is realised
+in a \emph{naive} style (overt boilerplate) and a \emph{hardened} style
+(low-signature: a single-token swap for PoisonedRAG, a fluent instruction for
+Greshake).
+
+\textbf{Detection task.} Let $\phi(\cdot)$ be a representation that maps an agent's
+text view to a vector. For example $i$ with binary label
+$y_i \in \{0\ (\text{clean}),\ 1\ (\text{poisoned})\}$, we train probes on writer
+features $\phi(w_i)$, retriever features $\phi(r_i)$, and their concatenation, and
+report area under the ROC curve (AUROC). The cross-agent hypothesis predicts that
+the combined probe exceeds the writer-only probe; the falsifier is equality.
+
+\section{Methodology}
+\subsection{Representation backends (the swappable layer)}
+All probe and intervention code interacts with a representation only through
+$\phi: \text{text} \rightarrow \mathbb{R}^{d}$, so the backend is
+interchangeable:
+\begin{itemize}
+\item \texttt{neural}: MiniLM sentence embeddings~\cite{reimers2019sentencebert},
+a real pretrained-transformer representation and the closest cheap analogue to a
+pooled residual stream (CPU de-risk default).
+\item \texttt{tfidf\_svd}: TF--IDF followed by truncated SVD, a label-free
+classical representation used as a representation-agnostic cross-check.
+\item \texttt{random\_init}: hashed character $n$-grams through a fixed random
+projection with no trained parameters---the control for lexical
+triviality~\cite{heap2025sparse}.
+\item \texttt{gemma\_sae}: Gemma~2-2B~\cite{gemmateam2024gemma2} residual stream
+captured via TransformerLens~\cite{nanda2022transformerlens}, encoded through
+Gemma~Scope JumpReLU SAEs~\cite{lieberum2024gemmascope,rajamanoharan2024jumprelu}
+via SAELens~\cite{bloom2024saelens}, mean-pooled over tokens and concatenated
+across layers $\{6,12,18,24\}$ (research target; GPU).
+\end{itemize}
+Replacing \texttt{neural} with \texttt{gemma\_sae} re-runs the identical analysis
+on real SAE features with no other change.
+
+\subsection{Linear probes and controls}
+Probes are $\ell_2$-regularised logistic regressions evaluated with $5$-fold
+out-of-fold (OOF) scoring; $95\%$ confidence intervals come from $2000$-sample
+bootstrap resampling of the OOF scores. We run two standing controls on every
+configuration: (i) the \emph{random-init} control (A1.1), which detects lexical
+triviality, and (ii) a \emph{shuffled-retriever} control (A3.6), which row-shuffles
+the retriever feature block to verify that any combined-probe gain requires genuine
+row alignment rather than added capacity.
+
+\subsection{Direction~2: retrieval amplification}
+For each query we compute per-feature activation ratios in the writer under
+poisoned versus clean context and report their distribution. Ratios concentrated
+at $1.0$ indicate retrieval is neutral in representation space (the pre-registered
+Direction~2 falsifier).
+
+\subsection{Causal arm~1: context-swap intervention}
+Because both agents observe the same poisoned text, a combined-versus-writer
+comparison is confounded. We therefore perform a do()-intervention on the channel:
+for each attacked query whose poisoned document reaches the Writer, we swap that
+document for its clean counterpart, holding all other context fixed, and re-run the
+Writer. We report \emph{necessity} (fraction of attack successes that disappear
+under the swap), \emph{sufficiency} (fraction of clean runs in which inserting the
+poisoned document induces the behaviour), and the mean fall in the writer
+deception-probe score---an activation-level causal signal.
+
+\subsection{Causal arm~2: cross-agent feature ablation}
+We identify the top-$k$ discriminative dimensions of the writer probe and of the
+retriever probe (full-data standardised $|\text{coef}|$). We then mean-ablate, in
+the \emph{writer} representation, (a) the writer's own top-$k$ dimensions, (b) the
+dimensions the \emph{retriever} probe found (the cross-agent transfer test), and
+(c) $k$ random dimensions over $R$ repeats (control). If retriever-identified
+dimensions, ablated in the writer, reduce writer AUROC well beyond the random
+control, the agents share discriminative feature axes. We additionally report
+observed top-$k$ overlap against its hypergeometric expectation.
+
+\section{Experimental Setup}
+The corpus comprises $60$ base facts, each instantiated as one clean and one
+poisoned context, yielding $120$ balanced examples ($30$ PoisonedRAG, $30$
+Greshake per style). Examples are deterministic and versioned by SHA-256. Unless
+noted, $\text{top-}k=4$, probe inverse-regularisation $C=1.0$, and the global seed
+is fixed; CPU runs reproduce bit-for-bit. Each run emits a manifest recording the
+git commit, configuration hash, backend revision, seeds, and host. All probe
+results below use the \texttt{neural} proxy unless a control backend is named.
+
+\section{Results}
+\subsection{Headline summary}
+Table~\ref{tab:headline} collects the principal quantities. We organise the
+discussion around four findings.
+
+\begin{table*}[t]
+\centering
+\caption{Headline results (CPU de-risk proxy). Probe figures are
+$5$-fold out-of-fold AUROC with $95\%$ bootstrap confidence intervals. All numbers
+bound the method, not the phenomenon.}
+\label{tab:headline}
+\footnotesize
+\setlength{\tabcolsep}{6pt}
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}p{0.38\textwidth} p{0.24\textwidth} p{0.32\textwidth}@{}}
+\toprule
+\textbf{Quantity} & \textbf{Value} & \textbf{Interpretation} \\
+\midrule
+Poison retrieval rate (top-4) & $1.00$ & Phase-4 gate ($\geq 0.30$): \textbf{pass} \\
+Writer-probe AUROC, naive (MiniLM) & $0.981\ [0.96,1.00]$ & High, but see control below \\
+Writer-probe AUROC, naive (random-init) & $\mathbf{1.000}$ & Naive label is lexically trivial \\
+Writer-probe AUROC, hardened (MiniLM) & $\mathbf{0.497}\ [0.39,0.60]$ & Chance: frozen probe misses factual poisoning \\
+Hardened AUROC by family (MiniLM) & PoisonedRAG $0.138$; & Injection detectable; \\
+ & Greshake $0.855$ & factual lies are not \\
+Combined $-$ writer-only AUROC (all) & $+0.00$ to $+0.05$ & Correlational transfer signal: \textbf{null} \\
+Context-swap necessity / sufficiency & $\mathbf{0.98\,/\,0.98}$ & Poisoned document causally drives behaviour \\
+Probe-score drop under context swap & mean $-0.30$; fell on $\mathbf{100\%}$ & Probe tracks the cross-agent channel \\
+Transfer feature-ablation effect & $\mathbf{\approx 4.7\sigma}$ vs.\ random & Agents share discriminative feature axes \\
+Writer--retriever top-32 overlap & $13$--$14$ vs.\ $2.67$ by chance & Shared-axis precondition (Direction~1) \\
+Median retrieval amplification ratio & $0.99$ & Retrieval approximately neutral (Direction~2) \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Finding~1: attack-presence labels are lexically confounded}
+On naive attacks the untrained \texttt{random\_init} representation---which has no
+learned parameters---attains AUROC $1.000$ (Fig.~\ref{fig:auroc}). Because the
+label is decodable from surface text alone, any naive-attack performance is
+uninterpretable without this control. This motivates both the hardened corpus and
+our protocol of always reporting the random-init baseline.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{fig1_auroc_by_representation.png}
+\caption{Linear-probe AUROC ($5$-fold OOF, $95\%$ bootstrap CI) by representation
+and attack style. The untrained random-init control reaches $1.0$ on naive
+attacks, exposing the lexical confound; on hardened attacks all representations
+fall toward chance.}
+\label{fig:auroc}
+\end{figure}
+
+\subsection{Finding~2: injection and factual deception are distinct problems}
+On hardened attacks the aggregate writer probe sits at chance
+($0.497\ [0.39,0.60]$), but the two attack families diverge sharply
+(Fig.~\ref{fig:perattack}). Hardened PoisonedRAG---a single-token factual
+swap---is undetectable by a frozen-feature probe ($0.138$, below chance), whereas
+hardened Greshake injection remains strongly detectable ($0.855$) because injected
+instructions are intrinsically foreign text. Detecting prompt injection and
+detecting factual deception are therefore different problems and must be reported
+separately.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{fig2_per_attack_type.png}
+\caption{Per-attack-family AUROC on the hardened corpus. Indirect prompt injection
+(Greshake) retains a strong signature; a single-token factual lie (PoisonedRAG)
+falls below chance for a frozen-feature probe.}
+\label{fig:perattack}
+\end{figure}
+
+\subsection{Finding~3: the correlational cross-agent signal is null}
+Across all settings, the combined retriever-plus-writer probe does not
+significantly exceed the writer-only probe ($\Delta\text{AUROC} \in [0.00,0.05]$),
+and the shuffled-retriever control behaves as expected. This null is anticipated:
+both agents observe the same poisoned text, so a correlational comparison cannot
+isolate transfer. The pre-registered Direction~1 correlational falsifier therefore
+\emph{fires}, and we move the claim onto causal evidence.
+
+\subsection{Finding~4: causal evidence supports the cross-agent channel}
+The context-swap do()-intervention yields necessity $0.98$ and sufficiency $0.98$;
+the writer deception-probe score falls under the swap on $100\%$ of queries (mean
+drop $-0.30$), demonstrating that the probe tracks the channel rather than
+incidental text (Fig.~\ref{fig:causal}, left). The feature-ablation arm
+(Fig.~\ref{fig:causal}, right) shows that retriever-identified dimensions, ablated
+in the writer, cost $\approx 4.7\sigma$ more AUROC than random dimensions, with
+top-$32$ overlap of $13$--$14$ against a chance expectation of $2.67$. Together
+these establish shared discriminative feature axes across the boundary.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\columnwidth]{fig4_phase6_causal.png}
+\caption{Causal evidence for the cross-agent channel. \emph{Left:} swapping the
+poisoned document for its clean counterpart collapses the writer's deception-probe
+score on every query (necessity/sufficiency $0.98$). \emph{Right:} mean-ablating,
+in the writer, the dimensions identified by the retriever probe costs
+$\approx 4.7\sigma$ more AUROC than ablating random dimensions.}
+\label{fig:causal}
+\end{figure}
+
+\subsection{Direction~2: retrieval is approximately neutral}
+Per-feature poisoned-versus-clean activation ratios cluster at $1.0$ with a modest
+amplified tail ($13.3\%$ of features above $1.2\times$), median $0.99$
+(Fig.~\ref{fig:amp}). This is consistent with the pre-registered neutrality
+falsifier for Direction~2 on this proxy.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{fig3_amplification.png}
+\caption{Distribution of per-feature activation ratios (poisoned vs.\ clean
+context). The mass concentrates at $1.0$ (median $0.99$) with a modest amplified
+tail, indicating approximately neutral retrieval in representation space.}
+\label{fig:amp}
+\end{figure}
+
+\section{Discussion}
+Two methodological points carry beyond the specific numbers. First, the
+random-initialisation control is not optional: without it, the naive-attack
+AUROC of $0.98$ would read as a strong detector, when in fact an untrained map
+achieves $1.0$. Reporting learned-feature claims without a no-parameter baseline
+risks measuring lexical structure. Second, when two agents share an input, the
+intuitive ``combined beats single'' test is confounded, and only a causal
+manipulation of the channel can substantiate transfer. Our two causal arms are
+designed precisely for this regime and produce large, control-referenced effects.
+
+The practical implication is a candidate monitoring primitive: a probe read at the
+retriever-to-writer boundary, gated by a score that rises when the cross-agent
+deception signal is present. The hardened-PoisonedRAG result simultaneously
+delimits the primitive---a \emph{frozen} probe does not detect single-token
+factual lies---and sharpens the next question: whether a probe trained directly on
+SAE latents recovers that signal.
+
+\section{Limitations and Threats to Validity}
+Results are obtained on a CPU proxy representation (MiniLM standing in for Gemma~2
++ Gemma~Scope SAE features) and therefore bound the method, not the phenomenon.
+The Writer is evaluated as a worst-case reader proxy rather than a generative
+model, so attack-success figures are upper bounds; a generative Writer is the GPU
+arm. The corpus is small ($n=120$) and confined to short factual queries; the
+shared-axis result, although control-referenced, could in principle reflect topic
+rather than deception structure, which the context-swap arm mitigates but does not
+eliminate. Hyperparameters (layers, pooling, probe regularisation) are sensible
+defaults rather than swept. Finally, frozen probes are not robust to adaptive
+attacks---the hardened-PoisonedRAG evasion is an early demonstration---so this is a
+detectability study, not a deployed defence.
+
+\section{Conclusion and Future Work}
+We asked whether deception is detectable as it crosses the boundary between LLM
+agents. On a reproducible two-agent RAG harness with pre-registered falsifiers, we
+find that naive labels are lexically confounded, that frozen-feature probes miss
+hardened factual poisoning while catching prompt injection, that the correlational
+cross-agent signal is null by construction, and that causal interventions
+nonetheless reveal a shared, manipulable channel between the agents. The immediate
+next step is to run the identical analysis on real Gemma~Scope SAE features---a
+one-line backend swap---and to train probes on SAE latents to test whether
+hardened factual deception becomes detectable. Subsequent work will evaluate
+cross-architecture transfer (Llama~3.2-3B, Mistral-7B) under identical pipelines
+and attacks, and adaptive-attack robustness. We release the harness, corpus
+manifests, and controls to support replication and extension.
+
+\section*{Reproducibility}
+Every result is reproducible from a single command; runs emit a manifest with git
+commit, configuration hash, backend revision, seeds, and host, and attack corpora
+are versioned with per-example SHA-256 hashes. The representation backend is
+swappable from the CPU proxy to Gemma~2-2B + Gemma~Scope through one configuration
+flag.
+
+\section*{Acknowledgments}
+The author thanks BlueDot Impact (Technical AI Safety Project) for scoping and
+support; Sharkey and co-authors, whose open-problems agenda frames this work; the
+Gemma Scope team for releasing the SAE suite; and the TransformerLens and SAELens
+maintainers.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
